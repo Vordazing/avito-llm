@@ -1,23 +1,57 @@
-# Секреты и окружение
+# Секреты (дополнительно)
 .env
-*.pem
-*.key
+.venv.*
+!.env.example
+*.session
+*.session-journal
 
-# Виртуальные окружения и кэш Python
+# Python: сборка и тесты
 .venv/
 venv/
 __pycache__/
-*.pyc
-
-# Локальные данные, базы и отчёты (чтобы не тянуть лишнее и не светить данные)
-data/
-*.db
-*.sqlite
-*.sqlite3
-*.xlsx
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.coverage
+.pw_profile/
+htmlcov/
 *.log
 
-# Системный мусор
-.DS_Store
+# Локальные настройки IDE
 .idea/
 .vscode/
+
+# Playwright / браузерные данные
+playwright/.cache/
+.playwright/
+cookies*.json
+state.json
+
+# Изображения и временные файлы
+data/
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.tmp
+*.temp
+*.bak
+Thumbs.db
+.DS_Store
+!docs/**
+
+# Модели и тяжёлые файлы
+*.gguf
+*.bin
+*.pt
+*.onnx
+.easyocr/
+.EasyOCR/
+
+# Docker (локальные переопределения)
+docker-compose.override.yml
