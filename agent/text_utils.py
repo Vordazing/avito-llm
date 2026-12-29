@@ -104,6 +104,7 @@ def extract_limit_from_message(message: str) -> int | None:
     patterns = [
         rf"(?:давай|покажи|найди|собери|нужно|хочу)\s+(\d+)\s*{_COUNT_UNITS}",
         rf"(\d+)\s*{_COUNT_UNITS}",
+        r"(?:первые|первых)\s+(\d+)\b",
         r"(?:количество|лимит)\s*[:=]?\s*(\d+)",
         r"(?:покажи|собери|найди)\s+(\d+)\s*$",
         r"(?:покажи|собери|найди)\s+(\d+)\s+(?:<model>|iphone|айфон)",
@@ -185,6 +186,129 @@ _NOT_CITY_WORDS = {
 def mentions_same(text: str) -> bool:
     """«Так же», «в том же городе», «как раньше» — то есть как в прошлый раз."""
     return bool(_SAME_RE.search(text))
+
+
+# Основные города и их устойчивые основы: позволяют вернуть именительный падеж
+# из «в Самаре», «на Казань», «самру» и т.п. «Ростов» по умолчанию — Ростов-на-Дону,
+# потому что /rostov на Авито ведёт в маленький Ростов Ярославской области.
+_CITY_STEMS = [
+    ("Москва", ("москв",), ("москва", "москве", "москву", "москвой")),
+    ("Санкт-Петербург", ("санкт-петербург", "петербург"), ("спб", "питер", "питере")),
+    ("Самара", ("самар",), ("самру", "самаре", "самару", "самары")),
+    ("Ростов-на-Дону", ("ростов-на-дону", "ростов на дону", "ростов"), ()),
+    ("Казань", ("казан",), ("казань",)),
+    ("Екатеринбург", ("екатеринбург",), ()),
+    ("Новосибирск", ("новосибирск",), ()),
+    ("Нижний Новгород", ("нижний новгород", "нижнего новгорода", "нижнем новгороде"), ("н новгород", "нн")),
+    ("Краснодар", ("краснодар",), ()),
+    ("Воронеж", ("воронеж",), ()),
+    ("Челябинск", ("челябинск",), ()),
+    ("Уфа", ("уфа", "уфе", "уфу"), ()),
+    ("Пермь", ("пермь", "перми", "пермь"), ()),
+    ("Омск", ("омск",), ()),
+    ("Волгоград", ("волгоград",), ()),
+    ("Тюмень", ("тюмень", "тюмени"), ()),
+    ("Красноярск", ("красноярск",), ()),
+    ("Саратов", ("саратов",), ()),
+    ("Владивосток", ("владивосток",), ()),
+    ("Сочи", ("сочи",), ()),
+    ("Калининград", ("калининград",), ()),
+    ("Ярославль", ("ярославл",), ()),
+    ("Тула", ("тула", "туле", "тулу"), ()),
+    ("Иркутск", ("иркутск",), ()),
+    ("Хабаровск", ("хабаровск",), ()),
+    ("Мурманск", ("мурманск",), ()),
+    ("Оренбург", ("оренбург",), ()),
+    ("Пенза", ("пенза", "пензе", "пензу"), ()),
+    ("Тамбов", ("тамбов",), ()),
+    ("Белгород", ("белгород",), ()),
+    ("Тверь", ("тверь", "твери"), ()),
+    ("Ставрополь", ("ставрополь", "ставрополе"), ()),
+    ("Курск", ("курск",), ()),
+    ("Владимир", ("владимир",), ()),
+    ("Рязань", ("рязань", "рязани"), ()),
+    ("Липецк", ("липецк",), ()),
+    ("Брянск", ("брянск",), ()),
+    ("Иваново", ("иваново", "иванове"), ()),
+    ("Смоленск", ("смоленск",), ()),
+    ("Псков", ("псков",), ()),
+    ("Орёл", ("орел", "орл", "орёл", "орле"), ("орёл", "орел")),
+]
+
+_CASE_ENDINGS = {"", "а", "у", "е", "и", "ы", "о", "ом", "ой", "ю", "ам", "ами", "ах", "ь", "ев", "ёв"}
+
+
+def _clean_region_phrase(value: str) -> str:
+    text = str(value or "").strip().strip(" .,!?«»\"'")
+    text = re.sub(r"^(?:город|г\.?)\s+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"^(?:в|во|из)\s+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _match_known_city(text: str) -> str | None:
+    normalized = text.lower().replace("ё", "е").replace("—", "-")
+    normalized_hyphen = normalized.replace(" - ", "-").replace(" ", "-")
+
+    for canonical, stems, exact in _CITY_STEMS:
+        if normalized in exact:
+            return canonical
+        for stem in stems:
+            stem_n = stem.replace("ё", "е")
+            if normalized.startswith(stem_n) and normalized[len(stem_n):] in _CASE_ENDINGS:
+                return canonical
+            stem_hyphen = stem_n.replace(" ", "-")
+            if normalized_hyphen.startswith(stem_hyphen) and normalized_hyphen[len(stem_hyphen):] in _CASE_ENDINGS:
+                return canonical
+
+    return None
+
+
+def normalize_region(value: str | None) -> str | None:
+    """Приводит город к именительному падежу и читаемому регистру."""
+    if not value:
+        return None
+
+    cleaned = _clean_region_phrase(value)
+    if not cleaned or mentions_anywhere(cleaned):
+        return None
+
+    known = _match_known_city(cleaned)
+    if known:
+        return known
+
+    words = cleaned.split()
+    if len(words) <= 4 and all(re.fullmatch(r"[А-Яа-яЁёA-Za-z-]+", w) for w in words):
+        return "-".join(part[:1].upper() + part[1:] for part in cleaned.split("-"))
+
+    return cleaned
+
+
+def extract_region_from_message(message: str) -> str | None:
+    """Достаёт явно названный город из текста, если модель не вернула region."""
+    if mentions_anywhere(message):
+        return None
+
+    patterns = [
+        r"(?:поменяй|смени|измени)\s+город\s+(?:на\s+|в\s+)?([А-Яа-яЁё][А-Яа-яЁё-]{2,})",
+        r"\bгород\s+(?:на\s+|в\s+)?([А-Яа-яЁё][А-Яа-яЁё-]{2,})",
+        r"\b(?:в|во)\s+([А-Яа-яЁё][А-Яа-яЁё-]{2,}(?:\s+[А-Яа-яЁё][А-Яа-яЁё-]{2,})?)\b",
+    ]
+
+    for pattern in patterns:
+        match = re.search(pattern, message, re.IGNORECASE)
+        if not match:
+            continue
+        candidate = match.group(1).strip()
+        known = _match_known_city(candidate)
+        if known:
+            return known
+        if pattern is patterns[0] or pattern is patterns[1]:
+            normalized = normalize_region(candidate)
+            if normalized and normalized.lower() not in {"частных", "лиц", "все", "частники"}:
+                return normalized
+
+    return None
 
 
 def looks_like_city(text: str) -> bool:

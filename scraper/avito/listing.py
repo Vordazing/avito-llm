@@ -11,6 +11,12 @@ from .gallery import extract_images
 
 
 SELLER_TYPE_RE = re.compile(r"^\s*(Компания|Частное\s+лицо)\s*(?=[·•]|$)")
+GALLERY_CAPTION_RE = re.compile(r"^\s*ещ[её]\s*\d+\s*фото\s*$", re.IGNORECASE)
+
+
+def is_gallery_caption(title: str) -> bool:
+    """Whether a title is Avito's gallery photo-count caption."""
+    return bool(GALLERY_CAPTION_RE.fullmatch(title or ""))
 
 
 def read_seller_type(page) -> str | None:
@@ -37,12 +43,18 @@ def read_listing_details(page, listing: dict, headless: bool,
         page.locator("h1").first.wait_for(state="visible", timeout=10000)
     except PlaywrightTimeoutError:
         pass
-    title = listing.get("title") or ""
+    title = ""
+    try:
+        title = page.locator("h1").first.inner_text(timeout=3000).strip()
+    except Exception:
+        pass
+    if not title:
+        title = listing.get("title") or ""
     if not title:
         try:
-            title = page.locator("h1").first.inner_text(timeout=3000).strip()
-        except Exception:
             title = page.title() or ""
+        except Exception:
+            title = ""
     seller_type = read_seller_type(page)
     listing.update({"title": title, "seller_type": seller_type})
     if not wanted_type or seller_type == wanted_type:

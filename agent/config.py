@@ -4,29 +4,29 @@
 """
 
 from pathlib import Path
+from db.database import DB_PATH
 
 MODEL = "qwen2.5:7b"
 
 AGENT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = AGENT_DIR.parent
 SCRAPER_SCRIPT = PROJECT_ROOT / "scraper" / "search_avito.py"
-DATA_DIR = PROJECT_ROOT / "data"
+DB_DIR = DB_PATH.parent
 STATE_FILE = AGENT_DIR / "state.json"
 LOG_FILE = AGENT_DIR / "agent.log"
 
 DEFAULT_LIMIT = 20
-MAX_LIMIT = 500
+MAX_LIMIT = 30
 
 RESTRICT_TOPICS = True
 
-CLARIFY_FIELDS = ("region",)
+# Агент запускает понятный поиск сразу, без лишнего «да». Уточнения — только по необходимости.
+AUTO_RUN = True
+CLARIFY_FIELDS: tuple[str, ...] = ()
 
 HISTORY_KEEP = 30
 DIALOG_KEEP = 8
 RESULTS_PREVIEW = 20
 
-LISTINGS_KEYS = ("listings", "results", "items", "ads")
-
-
 def ensure_dirs() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    DB_DIR.mkdir(parents=True, exist_ok=True)

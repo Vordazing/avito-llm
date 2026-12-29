@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 @dataclass
 class Session:
     pending_search: dict[str, Any] | None = None
+    hold_search: bool = False
     clarify: list[str] = field(default_factory=list)
     dialog: list[dict[str, str]] = field(default_factory=list)
     active_job: dict[str, Any] | None = None

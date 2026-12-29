@@ -12,12 +12,14 @@ from typing import Any
 from .config import CLARIFY_FIELDS, DEFAULT_LIMIT, MAX_LIMIT
 from .text_utils import (
     extract_limit_from_message,
+    extract_region_from_message,
     make_folder_name,
     mask_models,
     looks_like_city,
     mentions_anywhere,
     mentions_same,
     normalize_query,
+    normalize_region,
     normalize_seller_type,
     parse_limit_answer,
     update_iphone_model,
@@ -49,6 +51,17 @@ def _limit_from_model(llm_result: dict, message: str) -> int | None:
 
 
 _SELLER_WORDS = re.compile(r"частн|компан|организац|продав|магазин", re.IGNORECASE)
+
+
+def _seller_from_message(message: str, llm_value: Any = None) -> str | None:
+    """Тип продавца детерминированно из текста, с моделью как запасным вариантом."""
+    if re.search(r"(?:все|любые|любой)\s+продавц|без\s+фильтра\s+продавц", message, re.I):
+        return None
+    if re.search(r"частн", message, re.I):
+        return "Частное лицо"
+    if re.search(r"компан|организац|магазин", message, re.I):
+        return "Компания"
+    return normalize_seller_type(llm_value)
 _EXTRACT_INTENT = re.compile(
     r"извлеч|вытащ|распозн|прочитай|считай|данн\w*\s+(?:с|из)\s+(?:короб|этикет)",
     re.IGNORECASE,
@@ -172,35 +185,32 @@ def build_search(
 
     region_raw = str(llm_result.get("region") or "").strip()
 
-    if region_raw and (
-        mentions_anywhere(region_raw)
-        or _inherited_region(region_raw, message, context)
-    ):
+    if region_raw and _inherited_region(region_raw, message, context):
         region_raw = ""
 
-    anywhere = mentions_anywhere(message)
-    region = None if anywhere else (region_raw or None)
+    message_region = extract_region_from_message(message)
+    region = None if mentions_anywhere(message) else normalize_region(message_region or region_raw)
 
     missing = []
 
-    if limit is None:
-        missing.append("limit")
-
-    if not region_raw and not anywhere and "region" in CLARIFY_FIELDS:
+    if not region and "region" in CLARIFY_FIELDS:
         missing.append("region")
 
     extract_fields = _extract_fields(message, query, llm_result)
     explicit_extract_fields = bool(llm_result.get("extract_fields")) or any(
         pattern.search(message) for pattern in _FIELD_ALIASES.values()
     )
-    device_type = _device_type_from_text(message)
+    device_type = _device_type_from_text(query) or _device_type_from_text(message)
+    model_mode = llm_result.get("extract_count_mode")
+    model_mode = model_mode if model_mode in ("matches", "listings") else None
+    count_mode = _extract_count_mode(message) or model_mode or ("matches" if extract_fields else None)
 
     search = {
         "query": query,
         "region": region,
         "limit": limit if limit is not None else DEFAULT_LIMIT,
         "seller_type": (
-            normalize_seller_type(llm_result.get("seller_type"))
+            _seller_from_message(message, llm_result.get("seller_type"))
             if _SELLER_WORDS.search(message)
             else None
         ),
@@ -208,14 +218,11 @@ def build_search(
         "extract_fields": extract_fields,
         "extract_default_fields": bool(extract_fields) and not explicit_extract_fields,
         "device_type": device_type,
-        "extract_count_mode": _extract_count_mode(message),
+        "extract_count_mode": count_mode,
     }
 
     if extract_fields and not device_type:
         missing.append("device_type")
-
-    if search["extract_fields"] and not search["extract_count_mode"]:
-        missing.append("extract_count_mode")
 
     return search, missing
 
@@ -230,16 +237,17 @@ def apply_changes(search: dict, message: str, llm_result: dict) -> dict[str, Any
         updated["query"] = new_query
 
     region_raw = str(llm_result.get("region") or "").strip()
+    message_region = extract_region_from_message(message)
 
-    if region_raw and mentions_same(region_raw):
+    if mentions_same(message):
         pass
-    elif region_raw:
-        updated["region"] = None if mentions_anywhere(region_raw) else region_raw
     elif mentions_anywhere(message):
         updated["region"] = None
+    elif message_region or region_raw:
+        updated["region"] = normalize_region(message_region or region_raw)
 
-    if llm_result.get("seller_type") is not None:
-        updated["seller_type"] = normalize_seller_type(llm_result["seller_type"])
+    if _SELLER_WORDS.search(message) or llm_result.get("seller_type") is not None:
+        updated["seller_type"] = _seller_from_message(message, llm_result.get("seller_type"))
 
     explicit_limit = (
         None
@@ -258,9 +266,19 @@ def apply_changes(search: dict, message: str, llm_result: dict) -> dict[str, Any
     if extract_fields:
         updated["extract_fields"] = extract_fields
 
-    count_mode = _extract_count_mode(message)
+    model_mode = llm_result.get("extract_count_mode")
+    count_mode = _extract_count_mode(message) or (model_mode if model_mode in ("matches", "listings") else None)
     if count_mode:
         updated["extract_count_mode"] = count_mode
+    elif extract_fields and not updated.get("extract_count_mode"):
+        updated["extract_count_mode"] = "matches"
+
+    if updated.get("extract_fields"):
+        updated["device_type"] = (
+            _device_type_from_text(updated["query"])
+            or updated.get("device_type")
+            or _device_type_from_text(message)
+        )
 
     return updated
 
@@ -303,7 +321,7 @@ def answer_missing(
             left.remove("region")
 
         elif region_raw:
-            search["region"] = region_raw
+            search["region"] = normalize_region(region_raw)
             left.remove("region")
 
         elif (

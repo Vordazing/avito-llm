@@ -10,7 +10,7 @@ import sys
 from datetime import datetime
 from typing import Any
 
-from .config import DATA_DIR, PROJECT_ROOT, SCRAPER_SCRIPT
+from .config import DB_DIR, PROJECT_ROOT, SCRAPER_SCRIPT
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +29,6 @@ def build_command(search: dict[str, Any]) -> list[str]:
         str(SCRAPER_SCRIPT),
         search["query"],
         "--limit", str(search["limit"]),
-        "--out", str(DATA_DIR),
         "--folder-name", search["folder_name"],
     ]
 
@@ -51,7 +50,7 @@ def build_command(search: dict[str, Any]) -> list[str]:
 def new_job(search: dict[str, Any]) -> dict[str, Any]:
     return {
         "params": search,
-        "folder": str(DATA_DIR / search["folder_name"]),
+        "folder": str(DB_DIR / "storage" / search["folder_name"]),
         "status": "running",
         "started_at": datetime.now().isoformat(),
         "finished_at": None,

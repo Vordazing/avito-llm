@@ -13,16 +13,17 @@ from extract.fields import FIELDS
 from extract.listing_scan import init_ocr_worker, scan_listing_task
 from extract.pipeline import DEFAULT_ENGINES
 from ocr.engine import ENGINES
+from db import get_database
 
 LOW_CONF = 0.5
-DEVICE_FIELDS = {"iphone": ("sn", "model", "ios", "imei"), "router": ("router_sn", "mac")}
+DEVICE_FIELDS = {"iphone": ("sn", "mac", "model", "ios", "imei"), "router": ("router_sn", "mac")}
 TYPE_NAMES = {"iphone": "iphone", "айфон": "iphone", "router": "router", "роутер": "router"}
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Поиск SN / MAC по фотографиям объявлений из data")
+    parser = argparse.ArgumentParser(description="Поиск идентификаторов на фото объявлений из SQLite")
     parser.add_argument("--search", required=True,
-                        help="имя папки поиска внутри data, например роутер или iphone_13")
+                        help="модель в БД, например iphone_13")
     parser.add_argument("--type", required=True, choices=("iphone", "router", "айфон", "роутер"),
                         help="тип устройства: iphone или router")
     parser.add_argument("--what", choices=("sn", "mac", "imei", "all"), default="all",
@@ -39,9 +40,10 @@ def main():
         parser.error("--workers должен быть не меньше 1")
 
     kind = TYPE_NAMES[args.type]
-    folder = ROOT / "data" / args.search
-    if not folder.is_dir():
-        parser.error(f"папка поиска не найдена: {folder}")
+    db = get_database()
+    photos = db.get_images_for_ocr(kind, args.search)
+    if not photos:
+        parser.error(f"В БД нет фотографий для {kind}/{args.search}")
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
                         format="%(levelname)s %(name)s: %(message)s")
@@ -55,7 +57,7 @@ def main():
         else:
             aliases = {"sn": {"iphone": "sn", "router": "router_sn"},
                        "imei": {"iphone": "imei", "router": None},
-                       "mac": {"iphone": None, "router": "mac"}}
+                       "mac": {"iphone": "mac", "router": "mac"}}
             key = aliases[args.what][kind]
             if key is None:
                 parser.error(f"поле {args.what} не поддерживается для {kind}")
@@ -71,12 +73,15 @@ def main():
     if bad:
         parser.error(f"неизвестный движок: {bad}. Есть: {list(ENGINES)}")
 
-    listings = sorted(p for p in folder.iterdir() if p.is_dir())
-    worker_count = min(args.workers, max(len(listings), 1))
-    print(f"Папка поиска: {folder} · объявлений: {len(listings)} · "
+    ad_ids = list(dict.fromkeys(ad_id for ad_id, _, _ in photos))
+    worker_count = min(args.workers, max(len(ad_ids), 1))
+    print(f"Модель: {args.search} · объявлений: {len(ad_ids)} · "
           f"OCR: {' -> '.join(engines)} · параллельно: {worker_count}")
     run_started = time.perf_counter()
-    tasks = ((str(listing), keys, engines) for listing in listings)
+    paths_by_ad = {ad_id: [str(db.path.parent / stored) for current_id, stored, _ in photos
+                           if current_id == ad_id]
+                   for ad_id in ad_ids}
+    tasks = ((paths_by_ad[ad_id], keys, engines) for ad_id in ad_ids)
     with ProcessPoolExecutor(max_workers=worker_count,
                              initializer=init_ocr_worker if worker_count > 1 else None) as pool:
         for index, (listing_name, best, elapsed) in enumerate(pool.map(scan_listing_task, tasks), 1):
@@ -86,10 +91,13 @@ def main():
                 result = best.get(key)
                 if result is None:
                     continue
+                if key in {"sn", "router_sn", "mac", "imei"} and result.value and result.photo_path:
+                    db.save_identifier(listing_name, key, result.value,
+                                       result.confidence, result.photo_path)
                 uncertain = " (неуверенно)" if result.confidence < LOW_CONF else ""
-                parts.append(f"{title}: {result.value}{uncertain}")
+                parts.append(f"{title}: {result.value} · уверенность {result.confidence:.0%}{uncertain}")
             summary = " / ".join(parts) if parts else "ничего не нашёл"
-            print(f"[{index}/{len(listings)}] Объявление {listing_name} = {summary} · "
+            print(f"[{index}/{len(ad_ids)}] Объявление {listing_name} = {summary} · "
                   f"{elapsed:.1f} с", flush=True)
     print(f"Готово · прошло: {time.perf_counter() - run_started:.1f} с")
 

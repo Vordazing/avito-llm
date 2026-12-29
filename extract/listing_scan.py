@@ -14,12 +14,16 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 LOW_CONFIDENCE = 0.5
 
 
-def scan_listing(folder: str | Path, keys: list[str], engines: tuple[str, ...],
+def scan_listing(folder: str | Path | list[str], keys: list[str], engines: tuple[str, ...],
                  min_confidence: float = LOW_CONFIDENCE) -> dict[str, FieldResult]:
     """Return the strongest result for each requested field in one listing."""
-    folder = Path(folder)
-    photos = sorted(p for p in folder.iterdir()
-                    if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+    if isinstance(folder, (list, tuple)):
+        photos = sorted(Path(path) for path in folder if Path(path).is_file()
+                        and Path(path).suffix.lower() in IMAGE_EXTS)
+    else:
+        folder = Path(folder)
+        photos = sorted(p for p in folder.iterdir()
+                        if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
     best: dict[str, FieldResult] = {}
     caches: dict[tuple, dict] = {}
 
@@ -56,6 +60,7 @@ def scan_listing(folder: str | Path, keys: list[str], engines: tuple[str, ...],
                     if key == "router_sn" and result.confidence < min_confidence:
                         continue
                     if result.value and (key not in best or result.confidence > best[key].confidence):
+                        result.photo_path = str(photo)
                         best[key] = result
     return best
 
@@ -68,7 +73,8 @@ def init_ocr_worker() -> None:
 
 def scan_listing_task(task):
     folder, keys, engines = task
-    path = Path(folder)
+    paths = [Path(item) for item in folder] if isinstance(folder, (list, tuple)) else None
+    path = Path(paths[0]).parent if paths else Path(folder)
     started = time.perf_counter()
-    result = scan_listing(path, keys, engines)
+    result = scan_listing(paths or path, keys, engines)
     return path.name, result, time.perf_counter() - started

@@ -53,20 +53,15 @@ def parse_options() -> Options:
 
     add(
         "--region",
-        required=True,
-        help="город или регион",
+        required=False,
+        default=None,
+        help="город или регион; без параметра — вся Россия",
     )
 
     add(
         "--type",
         nargs="+",
         help="фильтр продавца: частное лицо / компания; без параметра — все продавцы",
-    )
-
-    add(
-        "--out",
-        default="data",
-        help="общая папка для результатов",
     )
 
     add(
@@ -136,7 +131,6 @@ def parse_options() -> Options:
         region=args.region,
         seller_type=SELLER_TYPES[seller],
         limit=args.limit,
-        out=args.out,
         profile=args.profile,
         headless=args.headless,
         folder_name=args.folder_name,

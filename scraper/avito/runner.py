@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from dataclasses import dataclass
@@ -15,20 +16,14 @@ from playwright.sync_api import sync_playwright
 from extract.fields import FIELDS
 from extract.listing_scan import init_ocr_worker, scan_listing_task
 from extract.pipeline import DEFAULT_ENGINES
+from db import get_database
 
 from . import debug_request
 from .access import AccessRestricted, ensure_access
 from .download import download_images
-from .listing import read_listing_details
+from .listing import is_gallery_caption, read_listing_details
 from .search import collect_listings, reveal_search_cards
-from .storage import (
-    is_done,
-    load_known,
-    read_json,
-    safe_name,
-    save_json,
-    write_listing,
-)
+from .naming import safe_name
 from .urls import (
     build_search_url,
     in_region,
@@ -54,7 +49,6 @@ class Options:
     region: str | None
     seller_type: str | None
     limit: int
-    out: str
     profile: str
     headless: bool
     folder_name: str | None = None
@@ -70,19 +64,16 @@ class Collector:
     def __init__(self, options: Options):
         self.options = options
         self.limit = options.limit
-
-        folder = options.folder_name or options.query
-        folder = safe_name(folder, "search")
-
-        self.root = Path(options.out) / folder
-        self.root.mkdir(parents=True, exist_ok=True)
-
-        self.known = load_known(self.root)
-
-        self.checked = read_json(
-            self.root / "checked.json",
-            {},
-        )
+        folder = options.folder_name
+        if not folder:
+            iphone = re.search(r"(?:iphone|айфон)\s*(\d{1,2})", options.query, re.I)
+            folder = f"iphone_{iphone.group(1)}" if iphone else options.query
+        self.model = safe_name(folder, "search").lower()
+        self.device_type = ("router" if self.model.startswith("routers") or
+                            re.search(r"роут|маршрутизатор|router", options.query, re.I) else "iphone")
+        self.db = get_database()
+        self.root = self.db.storage_dir
+        self.known = {item["id"]: item for item in self.db.get_ads(self.model)}
 
         self.results: list[dict[str, Any]] = []
 
@@ -110,14 +101,14 @@ class Collector:
     def submit_ocr(self, listing_dir: Path) -> None:
         if self.ocr_pool is None or listing_dir.name in self.ocr_seen:
             return
-        if not listing_dir.is_dir():
-            return
-        if not any(path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
-                   for path in listing_dir.iterdir()):
+        ad = self.db.get_ad(listing_dir.name)
+        photo_paths = [str(self.db.path.parent / path) for path in (ad or {}).get("files", [])
+                       if (self.db.path.parent / path).is_file()]
+        if not photo_paths:
             return
         future = self.ocr_pool.submit(
             scan_listing_task,
-            (str(listing_dir), list(self.extract_fields), DEFAULT_ENGINES),
+            (photo_paths, list(self.extract_fields), DEFAULT_ENGINES),
         )
         self.ocr_pending[future] = listing_dir.name
         self.ocr_seen.add(listing_dir.name)
@@ -141,6 +132,13 @@ class Collector:
                 continue
 
             self.ocr_results[listing_id] = found
+            for key, result in found.items():
+                if key in {"sn", "router_sn", "mac", "imei"} and result.value and result.photo_path:
+                    try:
+                        self.db.save_identifier(listing_id, key, result.value,
+                                                result.confidence, result.photo_path)
+                    except Exception:
+                        log.exception("Не удалось сохранить OCR %s объявления %s", key, listing_id)
             matched = all(
                 key in found and found[key].confidence >= 0.5
                 for key in self.extract_fields
@@ -160,8 +158,8 @@ class Collector:
                 if result is None:
                     parts.append(f"{title}: не найден")
                     continue
-                uncertain = " (неуверенно)" if result.confidence < 0.5 else ""
-                parts.append(f"{title}: {result.value}{uncertain}")
+                uncertain = " · неуверенно" if result.confidence < 0.5 else ""
+                parts.append(f"{title}: {result.value} · уверенность {result.confidence:.0%}{uncertain}")
             summary = "; ".join(parts)
             progress = ""
             if self.extract_target is not None:
@@ -182,24 +180,24 @@ class Collector:
         if self.ocr_pool is not None:
             self.ocr_pool.shutdown(wait=True)
 
-    def save_listings(self) -> None:
-        save_json(
-            self.root / "listings.json",
-            list(self.known.values()),
-        )
-
     def need_to_open(self, item_id: str) -> bool:
         wanted = self.options.seller_type
+        known = self.known.get(item_id)
+        if known is None:
+            known = self.db.get_ad(item_id)
+            if known is not None:
+                self.known[item_id] = known
 
-        if item_id in self.known and is_done(self.known[item_id]):
+        if known and known.get("status") == "completed":
+            if is_gallery_caption(known.get("title", "")):
+                return True
             self.already += 1
-            known_listing = self.known[item_id]
-            seller_matches = not wanted or known_listing.get("seller_type") == wanted
+            seller_matches = not wanted or known.get("seller_type") == wanted
             if self.extract_target is not None and seller_matches:
                 self.submit_ocr(self.root / safe_name(item_id))
             return False
 
-        if wanted and self.checked.get(item_id, wanted) != wanted:
+        if wanted and known and known.get("seller_type") != wanted:
             self.skipped += 1
             return False
 
@@ -228,16 +226,16 @@ class Collector:
 
         seller = listing["seller_type"]
 
-        if seller:
-            self.checked[item_id] = seller
-
-            save_json(
-                self.root / "checked.json",
-                self.checked,
-            )
-
         if options.seller_type and seller != options.seller_type:
+            self.db.upsert_ad(listing, self.device_type, self.model)
             self.skipped += 1
+            return
+
+        known = self.known.get(item_id)
+        if known and known.get("status") == "completed" and not is_gallery_caption(listing.get("title", "")):
+            self.db.upsert_ad(listing, self.device_type, self.model)
+            self.known[item_id] = self.db.get_ad(item_id) or listing
+            self.already += 1
             return
 
         listing_dir = self.root / safe_name(item_id)
@@ -258,11 +256,10 @@ class Collector:
             status="completed" if complete else "partial",
         )
 
-        write_listing(listing_dir, listing)
+        self.db.upsert_ad(listing, self.device_type, self.model)
+        self.db.add_images(item_id, (listing_dir / name for name in files))
 
         self.known[item_id] = listing
-        self.save_listings()
-
         self.results.append(listing)
 
         self.submit_ocr(listing_dir)
@@ -310,6 +307,17 @@ def open_search_page(page, url: str, headless: bool) -> None:
     )
 
 
+def collect_page_listings(page, region: str | None, retries: int = 3) -> list[dict]:
+    """Retry empty result pages in case Avito has not rendered their cards yet."""
+    for attempt in range(retries):
+        items = collect_listings(page, region)
+        if items:
+            return items
+        if attempt + 1 < retries:
+            page.wait_for_timeout(1000)
+    return []
+
+
 def walk_search(
     collector: Collector,
     context,
@@ -333,6 +341,7 @@ def walk_search(
     base_url = search_url
     seen = set()
     empty_pages = 0
+    stale_pages = 0
 
     for number in range(1, MAX_PAGES + 1):
 
@@ -371,18 +380,22 @@ def walk_search(
 
         reveal_search_cards(page)
 
+        items = collect_page_listings(page, options.region)
         new = [
             item
-            for item in collect_listings(page, options.region)
+            for item in items
             if item["id"] not in seen
         ]
 
         if not new:
-            print(
-                "Объявления в выдаче закончились.",
-                flush=True,
-            )
-            return
+            stale_pages += 1
+            if stale_pages >= 2:
+                print("Объявления в выдаче закончились.", flush=True)
+                return
+            print("На странице нет новых объявлений, проверяю следующую...", flush=True)
+            continue
+
+        stale_pages = 0
 
         seen.update(
             item["id"]
@@ -499,13 +512,6 @@ def run(options: Options) -> list[dict]:
     except Exception as ocr_exc:
         if error is None:
             error = ocr_exc
-
-    try:
-        collector.save_listings()
-        save_json(collector.root / "last_run.json", collector.results)
-    except Exception as save_exc:
-        if error is None:
-            error = save_exc
 
     if collector.extract_target is not None:
         found_count = min(len(collector.ocr_matches), collector.extract_target)

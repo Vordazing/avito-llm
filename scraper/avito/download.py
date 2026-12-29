@@ -43,7 +43,7 @@ def fetch_image(context, url: str, headers: dict) -> tuple[bytes, str] | None:
 def remove_stale_photos(listing_dir: Path, keep: set[str]) -> None:
     """Убрать фото от прошлой неполной загрузки, которых нет в новой."""
     for path in listing_dir.iterdir():
-        if re.fullmatch(r"\d{3}\.(jpg|png|webp|gif)", path.name) and path.name not in keep:
+        if re.fullmatch(r"\d+\.(jpg|png|webp|gif)", path.name) and path.name not in keep:
             path.unlink()
 
 
@@ -65,7 +65,7 @@ def download_images(context, listing: dict, listing_dir: Path, user_agent: str) 
         data, content_type = result
         data_hash = hashlib.sha256(data).hexdigest()
         if data_hash not in hashes:
-            filename = f"{len(saved) + 1:03d}{image_extension(content_type, url)}"
+            filename = f"{len(saved) + 1}{image_extension(content_type, url)}"
             (listing_dir / filename).write_bytes(data)
             saved.append(filename)
             hashes.add(data_hash)

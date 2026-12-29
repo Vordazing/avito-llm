@@ -10,6 +10,7 @@ class FieldResult:
     confidence: float
     top: list[tuple[str, float]] = field(default_factory=list)
     source: str = ""
+    photo_path: str | None = None
 
     def __str__(self):
         return self.value or "—"

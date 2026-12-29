@@ -35,6 +35,8 @@ state.json
 
 # Изображения и временные файлы
 data/
+db/app.db*
+db/storage/
 *.jpg
 *.jpeg
 *.png
@@ -45,6 +47,8 @@ data/
 Thumbs.db
 .DS_Store
 !docs/**
+db/storage
+db/app.db
 
 # Модели и тяжёлые файлы
 *.gguf

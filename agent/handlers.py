@@ -1,25 +1,22 @@
 """Диалог с пользователем.
 
-Диалог ведёт модель (llm.py): она понимает свободную речь, задаёт вопросы
-и отвечает по-человечески. Код здесь только следит за правилами:
-    • количество объявлений обязательно и принимается только цифрой;
-    • поиск запускается лишь после явного согласия пользователя;
-    • значения от модели проверяются, прежде чем попасть в параметры поиска.
-
-Порядок разбора (handle_message):
-    1. выход и быстрые команды (/results, /status, /help) — без обращения к модели
-    2. однозначные «да» / «отмена» при подготовленном поиске
-    3. всё остальное разбирает модель, а код применяет её ответ к черновику поиска
+Модель разбирает свободную речь, а код превращает её решение в действие:
+    • понятный новый поиск сразу запускается (без обязательного «да»);
+    • «поменяй город/модель/количество» после поиска берёт последние параметры,
+      применяет изменения и сразу запускает парсер;
+    • уточняющий вопрос задаётся только тогда, без которого запуск невозможен
+      (например, совсем непонятен поисковый запрос или тип устройства для OCR);
+    • отложить запуск можно явной просьбой «не запускай, сначала покажи параметры».
 """
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
-from pathlib import Path
 
 from . import ui
-from .config import MAX_LIMIT, SCRAPER_SCRIPT
+from .config import AUTO_RUN, MAX_LIMIT, SCRAPER_SCRIPT
 from .llm import ask_ai, summarize_job_result
 from .results import get_latest_folder, read_listings
 from .scope import is_in_scope, refusal_text
@@ -41,6 +38,24 @@ _HELP_WORDS = {"помощь", "help", "/help", "что ты умеешь", "к�
 
 _RESULTS_RE = re.compile(r"\b(результат|объявлени|что найдено|покажи найденное)\b")
 _STATUS_RE = re.compile(r"\b(статус|как идёт|как идет|сколько собрано|прогресс)\b")
+_HOLD_RUN_RE = re.compile(
+    r"не\s+(?:запускай|запускать|запустить)|только\s+подготов\w*|"
+    r"сначала\s+покажи|покажи\s+параметры|подожди\s+с\s+запуском",
+    re.IGNORECASE,
+)
+_RUN_NOW_RE = re.compile(
+    r"\b(запусти|запускай|запускаем|начинай|погнали|поехали)\b",
+    re.IGNORECASE,
+)
+_RERUN_RE = re.compile(
+    r"запусти|запускай|повтори\w*|ещ[её]\s*раз|поищи\s+ещ[её]|погнали|поехали",
+    re.IGNORECASE,
+)
+_MODIFY_CUES_RE = re.compile(
+    r"(?:поменяй|смени|измени|поставь|сделай)\b.*(?:город|модел|продавц|частн|компан|в\s+[а-яё]{3,})|"
+    r"\b(?:только\s+(?:частники|частных|компании)|все\s+продавцы|\d+\s*штук)\b",
+    re.IGNORECASE,
+)
 
 _QUESTIONS = {
     "limit": "Сколько объявлений собрать?",
@@ -82,7 +97,8 @@ def show_status(session: Session) -> None:
     saved = 0
 
     if job and job.get("status") == "running":
-        saved = len(read_listings(Path(job["folder"])))
+        folder = get_latest_folder(session)
+        saved = len(read_listings(folder)) if folder else 0
 
     ui.print_status(job, saved)
 
@@ -104,12 +120,14 @@ def start_scraper(session: Session) -> None:
         say(f"Не найден файл парсера: {SCRAPER_SCRIPT}")
         return
 
-    search = dict(session.pending_search)
+    search = copy.deepcopy(session.pending_search)
     job = new_job(search)
 
     log.info("Запуск парсера: %s", search)
 
     session.pending_search = None
+    session.hold_search = False
+    session.clarify = []
     session.active_job = job
 
     execute(job)
@@ -137,8 +155,8 @@ def start_scraper(session: Session) -> None:
 
 def _cancel_pending(session: Session) -> None:
     session.pending_search = None
+    session.hold_search = False
     session.clarify = []
-    session.dialog.clear()
     _say(session, "Подготовленный поиск отменён.")
 
 
@@ -181,14 +199,43 @@ def _ask_missing(session: Session, lead: str = "") -> None:
     _say(session, text)
 
 
-def _start_draft(session: Session, message: str, result: dict, reply: str) -> None:
+def _launch_or_hold(session: Session, search: dict, missing: list[str], hold: bool) -> None:
+    """Запускает готовый поиск либо оставляет черновик на паузе / для уточнения."""
+    session.pending_search = search
+    session.clarify = list(missing)
+    session.hold_search = bool(hold and not missing)
+
+    if missing:
+        _ask_missing(session, "Чтобы запустить, уточню одну деталь.")
+        return
+
+    if hold:
+        _say(session, "Параметры подготовлены, запуск пока не начинаю. Скажи «да» или «запускай», когда будешь готов.")
+        ui.print_search_summary(search, auto_run=False)
+        return
+
+    ui.print_search_summary(search, auto_run=True)
+    start_scraper(session)
+
+
+def _start_draft(
+    session: Session,
+    message: str,
+    result: dict,
+    reply: str,
+    hold: bool = False,
+) -> None:
     old_region = (session.pending_search or {}).get("region") or ""
-    context = " ".join(m["content"] for m in session.dialog) + " " + str(old_region)
+    context = " ".join(m["content"] for m in session.dialog[-6:]) + " " + str(old_region)
 
     built = build_search(message, result, context)
 
     if built is None:
-        _say(session, reply or "Не удалось определить, что именно нужно искать. Что ищем?")
+        # «Повтори ещё раз» / «запусти снова» после завершённого поиска.
+        if session.last_search and _RERUN_RE.search(message):
+            _rerun_from_last(session, message, result, hold=hold)
+            return
+        _say(session, _without_questions(reply) or "Что именно искать? Напиши модель устройства или товар.")
         return
 
     search, missing = built
@@ -197,23 +244,56 @@ def _start_draft(session: Session, message: str, result: dict, reply: str) -> No
         _say(session, refusal_text())
         return
 
-    session.pending_search = search
-    session.clarify = missing
     log.info("Подготовлен поиск: %s, нужно уточнить: %s", search, missing)
-
-    if missing:
-        _ask_missing(session, reply)
-    else:
-        reply = _without_questions(reply)
-
-        if reply:
-            _say(session, reply)
-
-        ui.print_search_summary(search)
+    _launch_or_hold(session, search, missing, hold)
 
 
-def _update_draft(session: Session, message: str, result: dict, action: str, reply: str) -> None:
-    before = dict(session.pending_search)
+def _rerun_from_last(
+    session: Session,
+    message: str,
+    result: dict,
+    hold: bool = False,
+) -> None:
+    """Изменяет параметры последнего запущенного поиска и сразу запускает его."""
+    if not session.last_search:
+        _start_draft(session, message, result, "", hold=hold)
+        return
+
+    updated = apply_changes(copy.deepcopy(session.last_search), message, result)
+
+    if not is_in_scope(updated["query"]):
+        _say(session, refusal_text())
+        return
+
+    missing: list[str] = []
+    if updated.get("extract_fields") and not updated.get("device_type"):
+        device = _device_type_from_text_loose(updated["query"] + " " + message)
+        if device:
+            updated["device_type"] = device
+        else:
+            missing.append("device_type")
+
+    log.info("Повторный поиск с изменениями: %s, нужно уточнить: %s", updated, missing)
+    _launch_or_hold(session, updated, missing, hold)
+
+
+def _device_type_from_text_loose(text: str) -> str | None:
+    if re.search(r"роутер|маршрутизатор|router", text, re.I):
+        return "router"
+    if re.search(r"iphone|айфон|ифон", text, re.I):
+        return "iphone"
+    return None
+
+
+def _update_draft(
+    session: Session,
+    message: str,
+    result: dict,
+    action: str,
+    reply: str,
+    hold: bool = False,
+) -> None:
+    before = copy.deepcopy(session.pending_search)
     asked = list(session.clarify)
 
     updated = dict(before) if action == "chat" else apply_changes(before, message, result)
@@ -233,26 +313,26 @@ def _update_draft(session: Session, message: str, result: dict, action: str, rep
         _say(session, refusal_text())
         return
 
+    if updated.get("extract_fields") and not updated.get("extract_count_mode"):
+        updated["extract_count_mode"] = "matches"
+        left = [item for item in left if item != "extract_count_mode"]
+
     changed = updated != before or len(left) != len(asked)
-
-    session.pending_search = updated
-    session.clarify = left
-
     if changed:
         log.info("Параметры изменены: %s, осталось уточнить: %s", updated, left)
 
-    if left:
+    auto_launch = AUTO_RUN and (not session.hold_search or bool(_RUN_NOW_RE.search(message))) and not hold
+    if not left and (auto_launch or changed or action != "chat"):
+        _launch_or_hold(session, updated, left, hold=not auto_launch)
+    elif left:
         if "limit" in left and "limit" in asked and not reply and not changed:
             reply = f"Нужно число от 1 до {MAX_LIMIT}."
-
+        session.pending_search = updated
+        session.clarify = left
         _ask_missing(session, reply)
-
-    elif changed or action != "chat":
-        _say(session, _without_questions(reply) or "Обновил параметры поиска.")
-        ui.print_search_summary(updated)
-
     else:
-        _say(session, reply or "Я готовлю поиск. Если всё верно — напиши «да».")
+        session.pending_search = updated
+        _say(session, _without_questions(reply) or "Параметры сохранены. Скажи «запускай», чтобы начать.")
 
 
 def _confirm(session: Session) -> None:
@@ -286,6 +366,10 @@ def handle_message(session: Session, message: str) -> None:
         show_status(session)
         return
 
+    if lower in ("отмена", "отмени") and session.pending_search is None:
+        _say(session, "Нет отложенного поиска — отменять нечего. Парсер сейчас не запущен.")
+        return
+
     if lower in _HELP_WORDS:
         ui.print_help()
         return
@@ -307,6 +391,14 @@ def handle_message(session: Session, message: str) -> None:
 
     action = str(result.get("action") or "chat").lower()
     reply = str(result.get("reply") or "").strip()
+    hold = bool(_HOLD_RUN_RE.search(message))
+
+    # Страховка от qwen, если она ответила chat на явную команду изменения/запуска.
+    if action == "chat" and not has_draft and session.last_search:
+        if _MODIFY_CUES_RE.search(message):
+            action = "modify"
+        elif _RUN_NOW_RE.search(message) or _RERUN_RE.search(message):
+            action = "confirm"
 
     if action in ("results", "status"):
         show_results(session) if action == "results" else show_status(session)
@@ -318,22 +410,49 @@ def handle_message(session: Session, message: str) -> None:
         if has_draft:
             _cancel_pending(session)
         else:
-            _say(session, "Для завершения напиши «выход».")
+            say("Завершаю работу. До встречи!")
+            raise ExitAgent
 
-    elif action == "cancel" and has_draft:
-        _cancel_pending(session)
+    elif action == "cancel":
+        if has_draft:
+            _cancel_pending(session)
+        else:
+            _say(session, "Сейчас нет отложенного поиска, который можно отменить.")
 
     elif action == "confirm" and has_draft:
         _confirm(session)
 
-    elif session.is_running and action in ("search", "modify"):
-        _say(session, "Текущий поиск ещё выполняется. Новый можно будет подготовить после его завершения.")
+    elif session.is_running and action in ("search", "modify", "confirm"):
+        _say(session, "Текущий поиск ещё выполняется. Новый запуск будет доступен после его завершения.")
 
-    elif action == "search" and (not has_draft or result.get("query")):
-        _start_draft(session, message, result, reply)
+    elif action == "search":
+        if not has_draft and not result.get("query") and session.last_search and _RERUN_RE.search(message):
+            _rerun_from_last(session, message, result, hold=hold)
+        elif has_draft and session.clarify and not result.get("query"):
+            _update_draft(session, message, result, "modify", reply, hold=hold)
+        else:
+            _start_draft(session, message, result, reply, hold=hold)
+
+    elif action == "modify":
+        if has_draft:
+            _update_draft(session, message, result, action, reply, hold=hold)
+        elif session.last_search:
+            _rerun_from_last(session, message, result, hold=hold)
+        else:
+            _start_draft(session, message, result, reply, hold=hold)
+
+    elif action == "confirm" and not has_draft:
+        if session.last_search:
+            _rerun_from_last(session, message, result, hold=False)
+        else:
+            _say(session, "Что нужно найти? Напиши запрос — я сразу запущу поиск.")
 
     elif has_draft:
-        _update_draft(session, message, result, action, reply)
+        # Модель иногда помечает ответ на уточняющий вопрос как chat — применяем его к черновику.
+        _update_draft(session, message, result, "modify", reply, hold=hold)
+
+    elif session.last_search and _RUN_NOW_RE.search(message):
+        _rerun_from_last(session, message, result, hold=False)
 
     else:
-        _say(session, reply or "Я слушаю.")
+        _say(session, reply or "Я слушаю. Напиши, что найти на Avito.")

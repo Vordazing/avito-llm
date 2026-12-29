@@ -1,8 +1,4 @@
-"""Прокси-режим: несколько окон, у каждого свой прокси и свой профиль.
-
-Браузеры работают в отдельных потоках (у каждого свой Playwright).
-Списки, checked.json и OCR ведёт только главный поток.
-"""
+"""Proxy mode: each browser uses a separate worker and profile."""
 from __future__ import annotations
 
 import hashlib
@@ -23,7 +19,7 @@ from .download import download_images
 from .listing import read_listing_details
 from .runner import MAX_PAGES, VIEWPORT, Collector, open_search_page
 from .search import collect_listings, reveal_search_cards
-from .storage import safe_name, save_json, write_listing
+from .naming import safe_name
 from .urls import build_search_url, validate_search_page, with_page
 
 MAX_ERRORS_IN_ROW = 3
@@ -177,7 +173,6 @@ class Worker(threading.Thread):
         complete = bool(files) and not listing["failed_images"]
         listing.update(files=files, saved_images=len(files),
                        status="completed" if complete else "partial")
-        write_listing(listing_dir, listing)
         return listing
 
 
@@ -185,14 +180,13 @@ def record(collector: Collector, listing: dict) -> None:
     """Учесть готовое объявление (как в Collector.process)."""
     options = collector.options
     item_id, seller = listing["id"], listing["seller_type"]
-    if seller:
-        collector.checked[item_id] = seller
-        save_json(collector.root / "checked.json", collector.checked)
+    collector.db.upsert_ad(listing, collector.device_type, collector.model)
     if options.seller_type and seller != options.seller_type:
         collector.skipped += 1
         return
+    collector.db.add_images(item_id, (collector.root / safe_name(item_id) / name
+                                      for name in listing.get("files", [])))
     collector.known[item_id] = listing
-    collector.save_listings()
     collector.results.append(listing)
     collector.submit_ocr(collector.root / safe_name(item_id))
     if not collector.extract_fields:
