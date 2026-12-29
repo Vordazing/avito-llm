@@ -5,6 +5,7 @@ import re
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from . import debug_request
 from .access import ensure_access
 from .gallery import extract_images
 
@@ -22,7 +23,6 @@ def read_seller_type(page) -> str | None:
             continue
         for text in texts:
             for line in text.splitlines():
-                # Строка бывает вида "Частное лицо · На Авито с 2024 года".
                 match = SELLER_TYPE_RE.match(line)
                 if match:
                     return " ".join(match.group(1).split())
@@ -31,7 +31,7 @@ def read_seller_type(page) -> str | None:
 
 def read_listing_details(page, listing: dict, headless: bool,
                          wanted_type: str | None = None) -> dict:
-    response = page.goto(listing["url"], wait_until="domcontentloaded", timeout=45000)
+    response = debug_request.goto(page, listing["url"], wait_until="domcontentloaded", timeout=45000)
     ensure_access(page, response, headless=headless)
     try:
         page.locator("h1").first.wait_for(state="visible", timeout=10000)
@@ -45,7 +45,6 @@ def read_listing_details(page, listing: dict, headless: bool,
             title = page.title() or ""
     seller_type = read_seller_type(page)
     listing.update({"title": title, "seller_type": seller_type})
-    # Фото собираем, только если продавец подходит под фильтр.
     if not wanted_type or seller_type == wanted_type:
         listing["images"] = extract_images(page, listing["id"])
     return listing

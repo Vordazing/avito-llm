@@ -14,11 +14,10 @@ from .config import DATA_DIR, PROJECT_ROOT, SCRAPER_SCRIPT
 
 log = logging.getLogger(__name__)
 
-# Коды завершения парсера -> статус задачи. Всё остальное — "error".
 STATUS_BY_CODE = {
     0: "success",
     2: "config_error",
-    3: "restricted",     # Avito ограничил доступ / нужна ручная проверка
+    3: "restricted",
     4: "cancelled",
 }
 

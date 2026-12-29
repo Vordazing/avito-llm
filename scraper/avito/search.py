@@ -21,7 +21,7 @@ LINKS_JS = """els => els.map(a => ({
 def collect_listings(page, region: str | None = None) -> list[dict]:
     """Объявления текущей страницы без повторов."""
     links = page.eval_on_selector_all(CARD_LINKS, LINKS_JS)
-    if not links:  # разметка изменилась: берём все ссылки
+    if not links:
         links = page.eval_on_selector_all("a[href]", LINKS_JS)
     found: dict[str, dict] = {}
     for link in links:

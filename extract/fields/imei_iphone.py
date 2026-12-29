@@ -10,7 +10,6 @@ class ImeiField(Field):
     def candidates(self, raw: str) -> list[tuple[str, float]]:
         text = self.to_latin(raw).upper()
         out = []
-        # Restrict candidate extraction to text near IMEI/MEID labels where possible.
         for match in re.finditer(r"IMEI(?:\s*/\s*MEID)?|MEID", text):
             tail = text[match.end():match.end() + 50]
             digits = re.sub(r"\D", "", tail)
@@ -18,7 +17,6 @@ class ImeiField(Field):
                 candidate = digits[:length]
                 if self.is_valid(candidate):
                     out.append((candidate, 1.0 if length == 15 else 0.9))
-        # OCR often returns the digits in a separate text box from the label.
         digits = re.sub(r"\D", "", text)
         for length in (15, 16):
             for start in range(max(0, len(digits) - length + 1)):

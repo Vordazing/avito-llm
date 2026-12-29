@@ -68,8 +68,6 @@ def _images_for_item(node, item_id: str) -> list[str]:
                 if best:
                     found.append(best)
             for key, value in current.items():
-                # The size map represents one photo. Keep its best URL and
-                # continue walking sibling photo objects in the gallery.
                 if SIZE_KEY_RE.fullmatch(str(key).lower()):
                     continue
                 child_gallery = inside_gallery or str(key).lower() in GALLERY_KEYS

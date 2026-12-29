@@ -23,22 +23,16 @@ _TRANSLIT = {
     "я": "ya",
 }
 
-# «iPhone 13», «айфон 15 pro max» и т.п.
 _IPHONE_MODEL = (
     r"(?:iphone|айфон)\s*(\d{1,2})"
     r"(?:\s*(pro\s*max|pro|max|plus|mini))?"
 )
 
-# Слова, которые не нужны в названии папки роутеров.
 _ROUTER_FILLER = r"роутер\w*|маршрутизатор\w*|routers?|wi-?fi|вай-?фай"
 
-# Слова, после которых число означает количество объявлений.
 _COUNT_UNITS = r"(?:шт|штук|объявлен\w*|результат\w*|вариант\w*)"
 
 
-# ---------------------------------------------------------------------------
-# Запрос и папка результатов
-# ---------------------------------------------------------------------------
 
 def transliterate(text: str) -> str:
     text = text.lower().strip()
@@ -60,11 +54,6 @@ def make_folder_name(query: str) -> str:
     if match:
         return f"iphone_{match.group(1)}"
 
-    # Все формы слова («роутер», «роутеры», «маршрутизатор») — одна общая папка.
-    # Если указан бренд или модель, папка получает суффикс:
-    #   роутеры            -> routers
-    #   роутер TP-Link     -> routers_tp_link
-    #   TP-Link Archer C6  -> routers_tp_link_archer_c6
     if ROUTER_PATTERN.search(query):
         rest = re.sub(_ROUTER_FILLER, " ", query, flags=re.IGNORECASE)
         rest = re.sub(r"[\s_.,]+", " ", rest).strip(" -")
@@ -77,7 +66,6 @@ def make_folder_name(query: str) -> str:
 def normalize_query(query: str) -> str:
     query = str(query or "").strip()
 
-    # Убираем типичные ошибки форматирования модели.
     query = re.sub(r"\.model\b", "", query, flags=re.IGNORECASE)
     query = re.sub(r"\s+", " ", query)
 
@@ -102,9 +90,6 @@ def normalize_seller_type(value: Any) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Количество и модель
-# ---------------------------------------------------------------------------
 
 def extract_limit_from_message(message: str) -> int | None:
     """
@@ -114,7 +99,6 @@ def extract_limit_from_message(message: str) -> int | None:
         «найди iphone 13»             -> None
         «найди 30 iphone 13 на avito» -> 30
     """
-    # Прячем «iPhone 13», чтобы 13 не путалось с количеством.
     text = re.sub(_IPHONE_MODEL, "<model>", message, flags=re.IGNORECASE)
 
     patterns = [
@@ -122,7 +106,6 @@ def extract_limit_from_message(message: str) -> int | None:
         rf"(\d+)\s*{_COUNT_UNITS}",
         r"(?:количество|лимит)\s*[:=]?\s*(\d+)",
         r"(?:покажи|собери|найди)\s+(\d+)\s*$",
-        # «найди 30 iphone 13» / «найди 5 iphone»
         r"(?:покажи|собери|найди)\s+(\d+)\s+(?:<model>|iphone|айфон)",
     ]
 
@@ -145,8 +128,6 @@ def update_iphone_model(query: str, message: str) -> str:
     """
     message_match = re.search(_IPHONE_MODEL, message, re.IGNORECASE)
 
-    # Например: «давай 15 модель».
-    # Число, за которым идёт «штук/объявлений…», — это количество, а не модель.
     if not message_match:
         message_match = re.search(
             r"(?:давай|лучше|поставь|нужен|нужна|модель)\s+(\d{1,2})(?!\d)"
@@ -176,17 +157,12 @@ def update_iphone_model(query: str, message: str) -> str:
     return f"iPhone {number}"
 
 
-# ---------------------------------------------------------------------------
-# Ответы на уточняющие вопросы
-# ---------------------------------------------------------------------------
 
-# Однозначные фразы: «город не важен».
 _ANYWHERE_STRICT = re.compile(
     r"везде|по всей (?:росси\w*|стране|рф)|вся росси\w*|по росси\w*|по рф|"
     r"любой город|любом городе|все города|все регионы|по всем (?:городам|регионам)|регион не важен",
     re.IGNORECASE,
 )
-# Расплывчатые («не важно», «всё равно») годятся только как ответ на вопрос о городе.
 _ANYWHERE_LOOSE = re.compile(
     r"без разницы|не важно|неважно|всё равно|все равно|по всем(?: городам| регионам)?",
     re.IGNORECASE,
@@ -199,7 +175,6 @@ _SAME_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Слова, по которым видно, что ответ — не название города.
 _NOT_CITY_WORDS = {
     "так", "же", "также", "тот", "там", "знаю", "помню", "любой", "какой",
     "давай", "ладно", "может", "да", "нет", "ну", "хз", "не", "что", "как",
@@ -240,7 +215,6 @@ def mentions_anywhere(text: str, loose: bool = False) -> bool:
 
 def parse_limit_answer(text: str) -> int | None:
     """Ответ на вопрос «сколько объявлений?»: «30», «давай 50 штук». Без числа — None."""
-    # Номер модели не считаем, «давай 15 модель» — это смена модели, а не количество.
     text = mask_models(text.lower().strip())
 
     if "модел" in text:
@@ -255,9 +229,6 @@ def parse_limit_answer(text: str) -> int | None:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Подтверждение / отмена
-# ---------------------------------------------------------------------------
 
 def is_affirmative(message: str) -> bool:
     text = message.lower().strip()

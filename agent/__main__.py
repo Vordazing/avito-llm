@@ -9,8 +9,6 @@ import sys
 from pathlib import Path
 
 if __package__ in (None, ""):
-    # Файл запущен напрямую, а не как пакет: добавляем корень проекта
-    # в sys.path, чтобы пакет `agent` находился и относительные импорты работали.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from agent.main import main
 else:

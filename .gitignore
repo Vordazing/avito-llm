@@ -4,6 +4,7 @@
 !.env.example
 *.session
 *.session-journal
+proxy_config.json
 
 # Python: сборка и тесты
 .venv/

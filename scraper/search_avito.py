@@ -14,7 +14,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from avito.runner import Options, run
+from avito import debug_request
 from avito.access import AccessRestricted
+from avito.proxy_config import load_proxy_config
 
 
 SELLER_TYPES = {
@@ -91,7 +93,13 @@ def parse_options() -> Options:
     add("--extract-workers", type=int, default=1,
         help="сколько OCR задач выполнять параллельно (по умолчанию: 1)")
 
+    add("--proxy", action="store_true", help="запустить через прокси")
+    add("--debug", action="store_true", help="показывать IP, URL и HTTP-статус")
+    add("--proxy-config", default=str(PROJECT_ROOT / "proxy_config.json"),
+        help="файл с прокси и настройками")
+
     args = parser.parse_args()
+    debug_request.ENABLED = args.debug
 
     if not 1 <= args.limit <= 30:
         parser.error("--limit должен быть от 1 до 30")
@@ -116,6 +124,13 @@ def parse_options() -> Options:
     if args.extract_workers < 1:
         parser.error("--extract-workers должен быть не меньше 1")
 
+    proxy_config = None
+    if args.proxy:
+        try:
+            proxy_config = load_proxy_config(args.proxy_config)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     return Options(
         query=args.query,
         region=args.region,
@@ -128,6 +143,7 @@ def parse_options() -> Options:
         extract_fields=extract_fields,
         extract_target=args.extract_target,
         extract_workers=args.extract_workers,
+        proxy_config=proxy_config,
     )
 
 

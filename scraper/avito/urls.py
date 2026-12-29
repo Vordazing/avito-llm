@@ -12,7 +12,6 @@ ITEM_ID_RE = re.compile(r"[-_](\d{8,})/?$")
 
 
 REGION_SLUG_OVERRIDES = {
-    # Исключения из обычной транслитерации и распространённые псевдонимы.
     "санкт-петербург": "sankt-peterburg",
     "питер": "sankt-peterburg",
     "спб": "sankt-peterburg",

@@ -17,7 +17,7 @@ def setup_logging() -> None:
     """Подробный лог — в файл, только предупреждения и ошибки — в консоль."""
     root = logging.getLogger()
 
-    if root.handlers:  # уже настроено
+    if root.handlers:
         return
 
     root.setLevel(logging.INFO)
@@ -34,7 +34,6 @@ def setup_logging() -> None:
     root.addHandler(console)
     root.addHandler(file_handler)
 
-    # httpx (его использует ollama) пишет строку на каждый запрос — это шум.
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
 

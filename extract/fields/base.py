@@ -10,8 +10,8 @@ class Field:
     title: str
     labels: tuple[str, ...]
     row_index: int | None = None
-    inline: bool = False  # значение стоит в одной строке с подписью (наклейка роутера)
-    exact: bool = False   # голоса считать по точному значению, без посимвольного слияния
+    inline: bool = False
+    exact: bool = False
 
     def candidates(self, raw: str) -> list[tuple[str, float]]:
         raise NotImplementedError

@@ -165,7 +165,6 @@ def build_search(
             return None
         query = "устройство"
 
-    # Явное количество из текста важнее того, что «услышала» модель.
     limit = extract_limit_from_message(message)
 
     if limit is None:
@@ -174,7 +173,7 @@ def build_search(
     region_raw = str(llm_result.get("region") or "").strip()
 
     if region_raw and (
-        mentions_anywhere(region_raw)  # «везде» засчитываем, только если это сказано сейчас
+        mentions_anywhere(region_raw)
         or _inherited_region(region_raw, message, context)
     ):
         region_raw = ""
@@ -184,7 +183,6 @@ def build_search(
 
     missing = []
 
-    # Количество обязательно: если его нет в сообщении, всегда спрашиваем.
     if limit is None:
         missing.append("limit")
 
@@ -226,7 +224,6 @@ def apply_changes(search: dict, message: str, llm_result: dict) -> dict[str, Any
     """Применяет к подготовленному поиску изменения из сообщения пользователя."""
     updated = dict(search)
 
-    # Сначала применяем результат понимания Ollama.
     new_query = normalize_query(llm_result.get("query", ""))
 
     if new_query and new_query.lower() not in ("null", "none"):
@@ -235,7 +232,7 @@ def apply_changes(search: dict, message: str, llm_result: dict) -> dict[str, Any
     region_raw = str(llm_result.get("region") or "").strip()
 
     if region_raw and mentions_same(region_raw):
-        pass  # «так же» — не город; значение подставит answer_missing
+        pass
     elif region_raw:
         updated["region"] = None if mentions_anywhere(region_raw) else region_raw
     elif mentions_anywhere(message):
@@ -244,7 +241,6 @@ def apply_changes(search: dict, message: str, llm_result: dict) -> dict[str, Any
     if llm_result.get("seller_type") is not None:
         updated["seller_type"] = normalize_seller_type(llm_result["seller_type"])
 
-    # Количество — только при явном указании.
     explicit_limit = (
         None
         if _COUNT_MODE_CHOICE.fullmatch(message)
@@ -254,8 +250,6 @@ def apply_changes(search: dict, message: str, llm_result: dict) -> dict[str, Any
     if explicit_limit is not None:
         updated["limit"] = explicit_limit
 
-    # Если пользователь указал только модель, меняем модель,
-    # не меняя количество объявлений.
     updated["query"] = update_iphone_model(updated["query"], message)
     updated["query"] = normalize_query(updated["query"])
     updated["folder_name"] = make_folder_name(updated["query"])
@@ -300,13 +294,12 @@ def answer_missing(
     if "region" in left:
         region_raw = str(llm_result.get("region") or "").strip()
         if mentions_same(message):
-            # «Так же» — берём город прошлого поиска, если он известен.
             if last_region:
                 search["region"] = last_region
                 left.remove("region")
 
         elif mentions_anywhere(message, loose=True) or mentions_anywhere(region_raw):
-            search["region"] = None  # везде
+            search["region"] = None
             left.remove("region")
 
         elif region_raw:
@@ -317,7 +310,6 @@ def answer_missing(
             "?" not in message
             and looks_like_city(message)
         ):
-            # Запасной вариант, если модель город не вернула: «в Казани» -> «Казани».
             cleaned = re.sub(
                 r"^(?:в|во|г\.?|город)\s+", "", message.strip(), flags=re.IGNORECASE
             ).strip(" .,!?")

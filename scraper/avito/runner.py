@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from extract.fields import FIELDS
 from extract.listing_scan import init_ocr_worker, scan_listing_task
 from extract.pipeline import DEFAULT_ENGINES
 
+from . import debug_request
 from .access import AccessRestricted, ensure_access
 from .download import download_images
 from .listing import read_listing_details
@@ -33,6 +35,8 @@ from .urls import (
     validate_search_page,
     with_page,
 )
+
+log = logging.getLogger(__name__)
 
 MAX_PAGES = 30
 MAX_EMPTY_PAGES = 8
@@ -57,6 +61,7 @@ class Options:
     extract_fields: tuple[str, ...] = ()
     extract_target: int | None = None
     extract_workers: int = 1
+    proxy_config: Any = None
 
 
 class Collector:
@@ -66,8 +71,6 @@ class Collector:
         self.options = options
         self.limit = options.limit
 
-        # Если имя папки передал агент, используем его.
-        # Иначе сохраняем старое поведение — имя из поискового запроса.
         folder = options.folder_name or options.query
         folder = safe_name(folder, "search")
 
@@ -86,7 +89,7 @@ class Collector:
         self.extract_fields = options.extract_fields
         self.extract_target = options.extract_target
         self.ocr_pool = (ProcessPoolExecutor(max_workers=options.extract_workers,
-                                             initializer=init_ocr_worker)
+                                             initializer=init_ocr_worker if options.extract_workers > 1 else None)
                          if self.extract_fields else None)
         self.ocr_pending: dict[Future, str] = {}
         self.ocr_results: dict[str, dict] = {}
@@ -193,8 +196,6 @@ class Collector:
             known_listing = self.known[item_id]
             seller_matches = not wanted or known_listing.get("seller_type") == wanted
             if self.extract_target is not None and seller_matches:
-                # The ad is visible in the current search result, so its saved
-                # photos can be reused without downloading them again.
                 self.submit_ocr(self.root / safe_name(item_id))
             return False
 
@@ -282,7 +283,8 @@ class Collector:
 
 
 def open_search_page(page, url: str, headless: bool) -> None:
-    response = page.goto(
+    response = debug_request.goto(
+        page,
         url,
         wait_until="domcontentloaded",
         timeout=45000,
@@ -387,8 +389,6 @@ def walk_search(
                 for item in new
         )
 
-        # collect_listings уже применяет региональный фильтр. Повторно
-        # проверяем здесь только как защиту от изменившейся разметки.
         local = [item for item in new if in_region(item["url"], options.region)]
 
         empty_pages = 0 if local else empty_pages + 1
@@ -449,44 +449,51 @@ def run(options: Options) -> list[dict]:
     collector = Collector(options)
 
     context = None
-    error: Exception | None = None
+    error: BaseException | None = None
 
-    try:
-        with sync_playwright() as playwright:
+    if options.proxy_config is not None:
+        from .parallel import crawl_parallel
 
-            context = playwright.chromium.launch_persistent_context(
-                user_data_dir=options.profile,
-                headless=options.headless,
-                locale="ru-RU",
-                viewport=VIEWPORT,
-                accept_downloads=False,
-            )
+        try:
+            crawl_parallel(collector, options.proxy_config)
+        except (Exception, KeyboardInterrupt) as exc:
+            error = exc
+    else:
+        try:
+            with sync_playwright() as playwright:
 
-            try:
-                page = context.new_page()
-
-                walk_search(
-                    collector,
-                    context,
-                    page,
+                context = playwright.chromium.launch_persistent_context(
+                    user_data_dir=options.profile,
+                    headless=options.headless,
+                    locale="ru-RU",
+                    viewport=VIEWPORT,
+                    accept_downloads=False,
                 )
 
-            except Exception as exc:
+                try:
+                    page = context.new_page()
+
+                    walk_search(
+                        collector,
+                        context,
+                        page,
+                    )
+
+                except Exception as exc:
+                    error = exc
+
+                finally:
+                    if context is not None:
+                        try:
+                            context.close()
+                        except Exception as close_exc:
+                            if error is None:
+                                error = close_exc
+
+        except Exception as exc:
+            if error is None:
                 error = exc
 
-            finally:
-                if context is not None:
-                    try:
-                        context.close()
-                    except Exception as close_exc:
-                        if error is None:
-                            error = close_exc
-
-    except Exception as exc:
-        if error is None:
-            error = exc
-
-    # Сохраняем всё, что успели собрать, даже при ошибке.
     try:
         collector.finish_ocr()
     except Exception as ocr_exc:
@@ -495,7 +502,6 @@ def run(options: Options) -> list[dict]:
 
     try:
         collector.save_listings()
-        # только то, что найдено этим запуском: это показывает агент
         save_json(collector.root / "last_run.json", collector.results)
     except Exception as save_exc:
         if error is None:
@@ -526,8 +532,6 @@ def run(options: Options) -> list[dict]:
         flush=True,
     )
 
-    # Не скрываем ошибку: CLI должен получить её и вернуть
-    # соответствующий код завершения.
     if error is not None:
         raise error
 

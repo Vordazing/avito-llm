@@ -20,15 +20,10 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class Session:
-    # Подготовленный, но ещё не запущенный поиск (ждёт подтверждения).
     pending_search: dict[str, Any] | None = None
-    # Параметры, о которых агент ещё должен спросить («limit», «region»).
     clarify: list[str] = field(default_factory=list)
-    # Последние реплики диалога: модель видит их и понимает контекст («а в Питере?»).
     dialog: list[dict[str, str]] = field(default_factory=list)
-    # Текущий или последний запуск парсера.
     active_job: dict[str, Any] | None = None
-    # История запусков (сохраняется в state.json).
     history: list[dict[str, Any]] = field(default_factory=list)
 
     @property

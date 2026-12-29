@@ -2,7 +2,7 @@ import re
 
 from .base import Field
 
-HEX = "[0-9A-FOIL]"  # O, I, L часто путают с 0, 1, 1
+HEX = "[0-9A-FOIL]"
 RUN_RE = re.compile(rf"(?<![0-9A-Z])(?:{HEX}{{2}}[:;.\-\s])+{HEX}{{2}}(?![0-9A-Z])")
 BARE_RE = re.compile(rf"(?<![0-9A-Z]){HEX}{{12}}(?![0-9A-Z])")
 MAC_LABEL_RE = re.compile(r"(?<![A-Z])MAC(?:\s+ADDRESS)?\s*[:#=!.|]?", re.I)
@@ -14,9 +14,9 @@ class MacField(Field):
         parts = v.split(":")
         if len(parts) != 6 or not all(re.fullmatch(r"[0-9A-F]{2}", p) for p in parts):
             return False
-        if int(parts[0], 16) & 1:  # адрес устройства не бывает групповым
+        if int(parts[0], 16) & 1:
             return False
-        return len(set(parts)) > 1  # 00:00:... и AA:AA:... не берём
+        return len(set(parts)) > 1
 
     def candidates(self, raw: str) -> list[tuple[str, float]]:
         text = self.to_latin(raw).upper()
@@ -25,10 +25,10 @@ class MacField(Field):
             groups = re.split(r"[:;.\-\s]+", m.group(0).translate(OCR_FIX).strip())
             if len(groups) == 6:
                 out.append((":".join(groups), 1.0))
-        for m in BARE_RE.finditer(text):  # 12 знаков без разделителей
+        for m in BARE_RE.finditer(text):
             bare = m.group(0).translate(OCR_FIX)
             if sum(c.isdigit() for c in bare) >= 4 and any(c.isalpha() for c in bare):
-                weight = 0.7 if "MAC" in text else 0.25  # без подписи это только догадка
+                weight = 0.7 if "MAC" in text else 0.25
                 out.append((":".join(bare[i:i + 2] for i in range(0, 12, 2)), weight))
         label = MAC_LABEL_RE.search(text)
         if label:

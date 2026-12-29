@@ -25,7 +25,7 @@ def save_json(path: Path, value) -> None:
     temp.write_text(text, encoding="utf-8")
     try:
         temp.replace(path)
-    except PermissionError:  # файл держит, например, синхронизация OneDrive
+    except PermissionError:
         path.write_text(text, encoding="utf-8")
         temp.unlink()
 

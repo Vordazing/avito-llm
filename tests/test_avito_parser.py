@@ -90,8 +90,8 @@ class StorageTests(unittest.TestCase):
     def test_download_counts_failures_and_skips_duplicates(self):
         answers = {
             "u1": (b"a" * 2000, "image/jpeg"),
-            "u2": (b"a" * 2000, "image/jpeg"),  # то же самое фото
-            "u3": None,                          # не скачалось
+            "u2": (b"a" * 2000, "image/jpeg"),
+            "u3": None,
         }
         item = {"images": ["u1", "u2", "u3"]}
         with mock.patch.object(download, "fetch_image", lambda c, url, h: answers[url]), \
@@ -108,9 +108,9 @@ class StorageTests(unittest.TestCase):
         collector = Collector(options)
         collector.known["1"] = {"status": "completed", "saved_images": 1, "failed_images": 0}
         collector.checked["2"] = "Компания"
-        self.assertFalse(collector.need_to_open("1"))  # уже скачано
-        self.assertFalse(collector.need_to_open("2"))  # не тот тип
-        self.assertTrue(collector.need_to_open("3"))   # новое
+        self.assertFalse(collector.need_to_open("1"))
+        self.assertFalse(collector.need_to_open("2"))
+        self.assertTrue(collector.need_to_open("3"))
 
 
 class CommandLineTests(unittest.TestCase):

@@ -6,14 +6,12 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from .image_urls import _dedupe, _images_for_item, _json_blobs, _normalize_image_url
 
 
-# Крупные слайды галереи, которые уже загружены в DOM.
 SLIDES_JS = """() => [...document.querySelectorAll('button span img')]
   .filter(img => img.getBoundingClientRect().height >= 250 && img.complete &&
                  Math.max(img.naturalWidth, img.naturalHeight) >= 600)
   .map(img => img.currentSrc || img.src)"""
 
 
-# Помечает миниатюры под главным фото и возвращает их количество.
 MARK_THUMBS_JS = """() => {
   const all = [...document.querySelectorAll('img')];
   const hero = all.find(i => i.closest('button') && i.getBoundingClientRect().height >= 250);
@@ -31,7 +29,7 @@ MARK_THUMBS_JS = """() => {
 
 def _images_from_gallery_buttons(page, max_photos: int) -> list[str]:
     """Click every thumbnail and collect each large slide that gets loaded."""
-    urls: dict[str, None] = {}  # упорядоченный набор без повторов
+    urls: dict[str, None] = {}
 
     def collect() -> None:
         try:
@@ -70,7 +68,7 @@ def _images_from_gallery_buttons(page, max_photos: int) -> list[str]:
 
 def extract_images(page, item_id: str, max_photos: int = 0) -> list[str]:
     urls = _images_from_gallery_buttons(page, max_photos)
-    if not urls:  # запасной вариант: JSON внутри страницы
+    if not urls:
         for blob in _json_blobs(page.content()):
             urls.extend(_images_for_item(blob, item_id))
     return _dedupe(urls, max_photos)

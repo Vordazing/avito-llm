@@ -23,7 +23,11 @@ LABEL_MIN_SCORE = 0.7
 
 
 def extract_fields(path: str | Path, keys: list[str] | None = None,
-                   engines: tuple[str, ...] = DEFAULT_ENGINES) -> dict[str, FieldResult]:
+                   engines: tuple[str, ...] = DEFAULT_ENGINES,
+                   scales: tuple[float, ...] = SCALES,
+                   cache: dict | None = None) -> dict[str, FieldResult]:
+    """cache хранит прочитанный OCR текст этого же изображения между вызовами."""
+    cache = {} if cache is None else cache
     fields = [FIELDS[k] for k in (keys or FIELDS)]
     img = path if isinstance(path, np.ndarray) else im.load(path)
     cands = {f.key: [] for f in fields}
@@ -31,9 +35,11 @@ def extract_fields(path: str | Path, keys: list[str] | None = None,
 
     results = {}
     for engine in engines:
-        for scale in SCALES:
-            scale = min(scale, MAX_SIDE / max(img.shape[:2]))
-            items = [it.scaled(1 / scale) for it in read_text(im.resize(img, scale), engine)]
+        for scale in dict.fromkeys(min(s, MAX_SIDE / max(img.shape[:2])) for s in scales):
+            if (engine, scale) not in cache:
+                cache[engine, scale] = [it.scaled(1 / scale)
+                                        for it in read_text(im.resize(img, scale), engine)]
+            items = cache[engine, scale]
             log.debug("%s x%.2f: %s", engine, scale, [it.text for it in items])
             anchors = find_anchors(items)
             for f in fields:
@@ -41,14 +47,11 @@ def extract_fields(path: str | Path, keys: list[str] | None = None,
                 cands[f.key] += found
                 if found:
                     sources[f.key].add(source if engine == engines[0] else f"{engine}:{source}")
-                # Small serial/MAC labels can be unreadable in a full router photo.
-                # Re-read a tight strip around the label at higher scale.
                 label = anchors.get(f.key)
                 if label is not None and f.key in {"sn", "mac", "router_sn"} and not (
                     f.key == "router_sn" and label.h > 0.1 * min(img.shape[:2])
                 ):
                     if f.key == "mac":
-                        # The value may be 6 short pairs to the right of a tiny MAC label.
                         x1 = max(0, int(label.box[0][0] - 0.8 * label.h))
                         y1 = max(0, int(label.cy - 1.7 * label.h))
                         x2 = min(img.shape[1], int(label.x2 + 10 * label.h))
@@ -67,10 +70,14 @@ def extract_fields(path: str | Path, keys: list[str] | None = None,
                         y2 = min(img.shape[0], int(label.cy + 1.2 * label.h))
                         crop_scale = 3.0
                     if x2 > x1 and y2 > y1:
-                        patch = im.deskew(img[y1:y2, x1:x2], -math.degrees(label.angle))
-                        patch = im.resize(patch, crop_scale)
-                        for variant_index, variant in enumerate(im.text_variants(patch)):
-                            crop_text = " ".join(it.text for it in read_text(variant, engine))
+                        crop_key = (engine, f.key, x1, y1, x2, y2)
+                        if crop_key not in cache:
+                            patch = im.deskew(img[y1:y2, x1:x2], -math.degrees(label.angle))
+                            patch = im.resize(patch, crop_scale)
+                            cache[crop_key] = [
+                                " ".join(it.text for it in read_text(variant, engine))
+                                for variant in im.text_variants(patch)]
+                        for variant_index, crop_text in enumerate(cache[crop_key]):
                             if crop_text:
                                 weight = 0.9 if variant_index == 0 else 0.65
                                 if f.key == "router_sn" and variant_index > 0:
@@ -117,7 +124,6 @@ def find_anchors(items):
         for a in ANCHORS:
             s = max(label_score(it.text, lab) for lab in a.labels)
             if a.key == "router_sn" and ({"s/n", "s/h"} & set(a.labels)):
-                # Short labels such as S/N match unrelated SSID/password text too easily.
                 if not re.search(r"(?<![A-Z0-9])S\s?[/ ]\s?[NH](?![A-Z])", it.text.upper()):
                     s = max(label_score(it.text, lab) for lab in a.labels
                             if lab not in {"s/n", "s/h"})
@@ -201,14 +207,13 @@ def collect(items, anchors, f):
         if out:
             return out, "row-order"
 
-    # inline-поля читаются из одной строки вместе с подписью, поэтому строки-подписи тоже берём
     weight = 1.0 if f.inline else 0.2
     out = []
     for it in items:
         if f.inline or id(it) not in label_ids:
             own = [(v, weight * w * it.conf) for v, w in f.candidates(it.text)]
             out += own
-            if f.inline and not own:  # подпись и значение могли распознаться отдельно
+            if f.inline and not own:
                 out += with_right_neighbour(items, it, f)
     return out, "scan"
 
