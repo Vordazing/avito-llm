@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .config import CLARIFY_FIELDS, DEFAULT_LIMIT, MAX_LIMIT
+from .config import CLARIFY_FIELDS, DEFAULT_LIMIT
 from .text_utils import (
     extract_limit_from_message,
     extract_region_from_message,
@@ -39,7 +39,7 @@ def _limit_from_model(llm_result: dict, message: str) -> int | None:
 
         value = int(value)
 
-        if not 1 <= value <= MAX_LIMIT:
+        if value < 1:
             return None
 
         if re.search(rf"(?<!\d){value}(?!\d)", mask_models(message)):
@@ -233,7 +233,11 @@ def apply_changes(search: dict, message: str, llm_result: dict) -> dict[str, Any
 
     new_query = normalize_query(llm_result.get("query", ""))
 
-    if new_query and new_query.lower() not in ("null", "none"):
+    limit_only_change = bool(
+        re.search(r"лимит|количество", message, re.I)
+        and not re.search(r"модел|iphone|айфон|роутер", message, re.I)
+    )
+    if new_query and new_query.lower() not in ("null", "none") and not limit_only_change:
         updated["query"] = new_query
 
     region_raw = str(llm_result.get("region") or "").strip()

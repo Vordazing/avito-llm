@@ -1,6 +1,5 @@
 import logging
 import math
-import os
 import re
 from pathlib import Path
 
@@ -16,7 +15,7 @@ from .voting import FieldResult, choose, choose_exact
 log = logging.getLogger(__name__)
 
 SCALES = (1.0, 1.6)
-DEFAULT_ENGINES = tuple(os.getenv("OCR_ENGINES", "rapid").split(","))
+DEFAULT_ENGINES = ("rapid",)
 GOOD_ENOUGH = 0.5
 MAX_SIDE = 2400
 LABEL_MIN_SCORE = 0.7

@@ -12,7 +12,6 @@ if str(ROOT) not in sys.path:
 from extract.fields import FIELDS
 from extract.listing_scan import init_ocr_worker, scan_listing_task
 from extract.pipeline import DEFAULT_ENGINES
-from ocr.engine import ENGINES
 from db import get_database
 
 LOW_CONF = 0.5
@@ -29,9 +28,6 @@ def main():
     parser.add_argument("--what", choices=("sn", "mac", "imei", "all"), default="all",
                         help="что искать; all = все поля выбранного типа")
     parser.add_argument("--fields", help=f"через запятую: {','.join(FIELDS)}")
-    parser.add_argument("--engine", default=",".join(DEFAULT_ENGINES),
-                        help=f"OCR через запятую, по порядку: {','.join(ENGINES)}. "
-                             "Следующий включается, только если предыдущий не уверен")
     parser.add_argument("--workers", type=int, default=1,
                         help="сколько объявлений обрабатывать одновременно (по умолчанию: 1)")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -68,10 +64,7 @@ def main():
     if unknown:
         parser.error(f"неизвестные поля: {unknown}. Есть: {list(FIELDS)}")
 
-    engines = tuple(e.strip() for e in args.engine.split(","))
-    bad = [e for e in engines if e not in ENGINES]
-    if bad:
-        parser.error(f"неизвестный движок: {bad}. Есть: {list(ENGINES)}")
+    engines = DEFAULT_ENGINES
 
     ad_ids = list(dict.fromkeys(ad_id for ad_id, _, _ in photos))
     worker_count = min(args.workers, max(len(ad_ids), 1))

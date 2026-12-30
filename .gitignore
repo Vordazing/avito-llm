@@ -56,8 +56,6 @@ db/app.db
 *.bin
 *.pt
 *.onnx
-.easyocr/
-.EasyOCR/
 
 # Docker (локальные переопределения)
 docker-compose.override.yml

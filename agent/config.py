@@ -15,13 +15,12 @@ DB_DIR = DB_PATH.parent
 STATE_FILE = AGENT_DIR / "state.json"
 LOG_FILE = AGENT_DIR / "agent.log"
 
-DEFAULT_LIMIT = 20
-MAX_LIMIT = 30
+DEFAULT_LIMIT = 1
 
 RESTRICT_TOPICS = True
 
-# Агент запускает понятный поиск сразу, без лишнего «да». Уточнения — только по необходимости.
-AUTO_RUN = True
+# False — перед каждым запуском показывать параметры и ждать «да» от пользователя.
+AUTO_RUN = False
 CLARIFY_FIELDS: tuple[str, ...] = ()
 
 HISTORY_KEEP = 30

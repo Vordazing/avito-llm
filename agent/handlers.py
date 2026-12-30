@@ -1,12 +1,12 @@
 """Диалог с пользователем.
 
 Модель разбирает свободную речь, а код превращает её решение в действие:
-    • понятный новый поиск сразу запускается (без обязательного «да»);
-    • «поменяй город/модель/количество» после поиска берёт последние параметры,
-      применяет изменения и сразу запускает парсер;
-    • уточняющий вопрос задаётся только тогда, без которого запуск невозможен
-      (например, совсем непонятен поисковый запрос или тип устройства для OCR);
-    • отложить запуск можно явной просьбой «не запускай, сначала покажи параметры».
+    • новый или изменённый поиск сначала собирается и показывается пользователю;
+    • перед запуском скрипта обязательно спрашивается подтверждение — до «да»
+      пользователь может менять параметры обычными сообщениями;
+    • команда «поменяй город/модель/количество» после завершённого поиска берёт
+      параметры последнего поиска, а не теряется в пустом состоянии;
+    • верхнего лимита на количество нет (проверяется только, что число >= 1).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import logging
 import re
 
 from . import ui
-from .config import AUTO_RUN, MAX_LIMIT, SCRAPER_SCRIPT
+from .config import AUTO_RUN, SCRAPER_SCRIPT
 from .llm import ask_ai, summarize_job_result
 from .results import get_latest_folder, read_listings
 from .scope import is_in_scope, refusal_text
@@ -199,22 +199,23 @@ def _ask_missing(session: Session, lead: str = "") -> None:
     _say(session, text)
 
 
-def _launch_or_hold(session: Session, search: dict, missing: list[str], hold: bool) -> None:
-    """Запускает готовый поиск либо оставляет черновик на паузе / для уточнения."""
+def _launch_or_hold(session: Session, search: dict, missing: list[str], hold: bool = False) -> None:
+    """Уточняет критичные детали, показывает параметры и ждёт согласия на запуск."""
     session.pending_search = search
     session.clarify = list(missing)
-    session.hold_search = bool(hold and not missing)
 
     if missing:
-        _ask_missing(session, "Чтобы запустить, уточню одну деталь.")
+        session.hold_search = True
+        _ask_missing(session, "Чтобы продолжить, уточню одну деталь.")
         return
 
-    if hold:
-        _say(session, "Параметры подготовлены, запуск пока не начинаю. Скажи «да» или «запускай», когда будешь готов.")
-        ui.print_search_summary(search, auto_run=False)
+    if hold or not AUTO_RUN:
+        session.hold_search = True
+        ui.print_search_summary(search)
+        _say(session, "Всё верно? Напиши «да» для запуска или что нужно изменить.")
         return
 
-    ui.print_search_summary(search, auto_run=True)
+    session.hold_search = False
     start_scraper(session)
 
 
@@ -321,18 +322,16 @@ def _update_draft(
     if changed:
         log.info("Параметры изменены: %s, осталось уточнить: %s", updated, left)
 
-    auto_launch = AUTO_RUN and (not session.hold_search or bool(_RUN_NOW_RE.search(message))) and not hold
-    if not left and (auto_launch or changed or action != "chat"):
-        _launch_or_hold(session, updated, left, hold=not auto_launch)
-    elif left:
+    if left:
         if "limit" in left and "limit" in asked and not reply and not changed:
-            reply = f"Нужно число от 1 до {MAX_LIMIT}."
+            reply = "Нужно целое число не меньше 1."
         session.pending_search = updated
         session.clarify = left
+        session.hold_search = True
         _ask_missing(session, reply)
-    else:
-        session.pending_search = updated
-        _say(session, _without_questions(reply) or "Параметры сохранены. Скажи «запускай», чтобы начать.")
+        return
+
+    _launch_or_hold(session, updated, [], hold=hold or session.hold_search or not AUTO_RUN)
 
 
 def _confirm(session: Session) -> None:
@@ -443,9 +442,13 @@ def handle_message(session: Session, message: str) -> None:
 
     elif action == "confirm" and not has_draft:
         if session.last_search:
-            _rerun_from_last(session, message, result, hold=False)
+            # Пользователь уже сказал «запускай / повтори» — это и есть подтверждение.
+            session.pending_search = copy.deepcopy(session.last_search)
+            session.clarify = []
+            session.hold_search = False
+            start_scraper(session)
         else:
-            _say(session, "Что нужно найти? Напиши запрос — я сразу запущу поиск.")
+            _say(session, "Что нужно найти? Напиши запрос — подготовлю параметры.")
 
     elif has_draft:
         # Модель иногда помечает ответ на уточняющий вопрос как chat — применяем его к черновику.

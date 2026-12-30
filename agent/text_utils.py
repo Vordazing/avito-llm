@@ -8,7 +8,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .config import MAX_LIMIT
 from .scope import ROUTER_PATTERN
 
 _TRANSLIT = {
@@ -105,7 +104,7 @@ def extract_limit_from_message(message: str) -> int | None:
         rf"(?:давай|покажи|найди|собери|нужно|хочу)\s+(\d+)\s*{_COUNT_UNITS}",
         rf"(\d+)\s*{_COUNT_UNITS}",
         r"(?:первые|первых)\s+(\d+)\b",
-        r"(?:количество|лимит)\s*[:=]?\s*(\d+)",
+        r"(?:количество|лимит)\b[^\d]{0,20}?(\d+)",
         r"(?:покажи|собери|найди)\s+(\d+)\s*$",
         r"(?:покажи|собери|найди)\s+(\d+)\s+(?:<model>|iphone|айфон)",
     ]
@@ -116,7 +115,7 @@ def extract_limit_from_message(message: str) -> int | None:
         if match:
             value = int(match.group(1))
 
-            if 1 <= value <= MAX_LIMIT:
+            if value >= 1:
                 return value
 
     return None
@@ -125,13 +124,20 @@ def extract_limit_from_message(message: str) -> int | None:
 def update_iphone_model(query: str, message: str) -> str:
     """
     Позволяет менять модель короткими сообщениями:
-    «давай 15 модель» -> iPhone 15.
+    «давай 15 модель» -> iPhone 15. «Лимит поставь 2» модель НЕ меняет.
     """
+    mentions_limit_only = (
+        re.search(r"лимит|количество", message, re.IGNORECASE)
+        and not re.search(r"модел", message, re.IGNORECASE)
+    )
+    if mentions_limit_only:
+        return query
+
     message_match = re.search(_IPHONE_MODEL, message, re.IGNORECASE)
 
     if not message_match:
         message_match = re.search(
-            r"(?:давай|лучше|поставь|нужен|нужна|модель)\s+(\d{1,2})(?!\d)"
+            r"(?:давай|лучше|нужен|нужна|модель(?:\s+на|\s+до|\s+поставь|\s+сделай)?)\s+(\d{1,2})(?!\d)"
             rf"(?!\s*{_COUNT_UNITS})\s*(?:модель)?",
             message,
             re.IGNORECASE,
@@ -347,7 +353,7 @@ def parse_limit_answer(text: str) -> int | None:
     if len(text.split()) <= 4:
         match = re.search(r"\d+", text)
 
-        if match and 1 <= int(match.group()) <= MAX_LIMIT:
+        if match and int(match.group()) >= 1:
             return int(match.group())
 
     return None

@@ -48,7 +48,7 @@ def parse_options() -> Options:
         "--limit",
         type=int,
         required=True,
-        help="количество объявлений от 1 до 30",
+        help="количество объявлений (не меньше 1, без верхнего лимита)",
     )
 
     add(
@@ -96,8 +96,8 @@ def parse_options() -> Options:
     args = parser.parse_args()
     debug_request.ENABLED = args.debug
 
-    if not 1 <= args.limit <= 30:
-        parser.error("--limit должен быть от 1 до 30")
+    if args.limit < 1:
+        parser.error("--limit должен быть целым числом не меньше 1")
 
 
     seller = " ".join(args.type).strip().lower() if args.type else "все"
