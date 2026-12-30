@@ -22,7 +22,8 @@ dist/
 .pw_profile/
 htmlcov/
 *.log
-
+.pw_profile_proxy/
+.tests/
 # Локальные настройки IDE
 .idea/
 .vscode/
